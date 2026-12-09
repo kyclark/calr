@@ -1,9 +1,12 @@
 use anyhow::{bail, Result};
 use chrono::{Datelike, Local, NaiveDate};
-use clap::Parser;
+use clap::{
+    builder::TypedValueParser, error::ErrorKind, CommandFactory, Parser,
+};
 use itertools::izip;
 use std::{
     env,
+    ffi::OsStr,
     io::{self, IsTerminal},
     process::ExitCode,
 };
@@ -12,17 +15,77 @@ use std::{
 #[command(author, version, about)]
 /// Rust version of `cal`
 pub struct Args {
-    /// Year (1-9999)
-    #[arg(value_parser(clap::value_parser!(i32).range(1..=9999)))]
-    year: Option<i32>,
+    /// Month name or number (1-12), if a year follows
+    #[arg(value_name = "MONTH")]
+    first: Option<String>,
+
+    /// Year (1-9999); a single value is the year
+    #[arg(value_name = "YEAR")]
+    second: Option<String>,
 
     /// Month name or number (1-12)
     #[arg(short)]
     month: Option<String>,
 
     /// Show the whole current year
-    #[arg(short('y'), long("year"), conflicts_with_all(["month", "year"]))]
+    #[arg(short('y'), long("year"), conflicts_with("month"))]
     show_current_year: bool,
+}
+
+/// The month and year to show, from the arguments
+#[derive(Debug, PartialEq)]
+struct Request {
+    /// Not yet checked, so that a bad month is reported like one from -m
+    month: Option<String>,
+    year: Option<i32>,
+    show_current_year: bool,
+}
+
+// --------------------------------------------------
+/// Sorts out the positional arguments, as cal does: one value is the
+/// year, and two are the month and the year. clap fills positional
+/// arguments from the left, so it puts a lone year in `first`; the year is
+/// therefore checked here, with clap's own parser and error messages.
+fn resolve(args: Args) -> Result<Request, clap::Error> {
+    let cmd = Args::command();
+    let (month, year) = match (args.first, args.second) {
+        (Some(month), Some(year)) => (Some(month), Some(year)),
+        (Some(year), None) => (None, Some(year)),
+        _ => (None, None),
+    };
+
+    if args.show_current_year && year.is_some() {
+        return Err(cmd.clone().error(
+            ErrorKind::ArgumentConflict,
+            "the argument '--year' cannot be used with '[YEAR]'",
+        ));
+    }
+    if args.month.is_some() && month.is_some() {
+        return Err(cmd.clone().error(
+            ErrorKind::ArgumentConflict,
+            "the argument '-m <MONTH>' cannot be used with '[MONTH]'",
+        ));
+    }
+
+    let year_arg = cmd
+        .get_arguments()
+        .find(|arg| arg.get_id() == "second")
+        .expect("YEAR argument");
+    let year = year
+        .map(|year| {
+            clap::value_parser!(i32).range(1..=9999).parse_ref(
+                &cmd,
+                Some(year_arg),
+                OsStr::new(&year),
+            )
+        })
+        .transpose()?;
+
+    Ok(Request {
+        month: args.month.or(month),
+        year,
+        show_current_year: args.show_current_year,
+    })
 }
 
 const LINE_WIDTH: usize = 22;
@@ -44,7 +107,16 @@ const MONTH_NAMES: [&str; 12] = [
 // --------------------------------------------------
 /// Runs calr, printing any error, and returns the exit code
 pub fn run(args: Args) -> ExitCode {
-    match print_calendar(args) {
+    let request = match resolve(args) {
+        Ok(request) => request,
+        Err(e) => {
+            // Printed and coded like clap's own errors (exit status 2)
+            let _ = e.print();
+            return ExitCode::from(e.exit_code() as u8);
+        }
+    };
+
+    match print_calendar(request) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
             eprintln!("{e}");
@@ -54,7 +126,7 @@ pub fn run(args: Args) -> ExitCode {
 }
 
 // --------------------------------------------------
-fn print_calendar(args: Args) -> Result<()> {
+fn print_calendar(args: Request) -> Result<()> {
     let today = Local::now().date_naive();
     let mut month = args.month.map(parse_month).transpose()?;
     let mut year = args.year;
@@ -211,8 +283,46 @@ fn format_month(
 // --------------------------------------------------
 #[cfg(test)]
 mod tests {
-    use super::{format_month, last_day_in_month, parse_month};
+    use super::{
+        format_month, last_day_in_month, parse_month, resolve, Args, Request,
+    };
     use chrono::NaiveDate;
+    use clap::Parser;
+
+    #[test]
+    fn test_resolve() {
+        let req = |cli: &[&str]| {
+            let mut argv = vec!["calr"];
+            argv.extend(cli);
+            resolve(Args::try_parse_from(argv).unwrap())
+        };
+        let ok = |month: Option<&str>, year: Option<i32>, y: bool| Request {
+            month: month.map(String::from),
+            year,
+            show_current_year: y,
+        };
+
+        assert_eq!(req(&[]).unwrap(), ok(None, None, false));
+        assert_eq!(req(&["2020"]).unwrap(), ok(None, Some(2020), false));
+        assert_eq!(
+            req(&["4", "2020"]).unwrap(),
+            ok(Some("4"), Some(2020), false)
+        );
+        assert_eq!(
+            req(&["-m", "apr", "2020"]).unwrap(),
+            ok(Some("apr"), Some(2020), false)
+        );
+        assert_eq!(req(&["-m", "apr"]).unwrap(), ok(Some("apr"), None, false));
+        assert_eq!(req(&["-y"]).unwrap(), ok(None, None, true));
+
+        // A single value is a year, even if it could be a month.
+        assert_eq!(req(&["4"]).unwrap(), ok(None, Some(4), false));
+
+        assert!(req(&["0"]).is_err());
+        assert!(req(&["4", "10000"]).is_err());
+        assert!(req(&["-y", "2020"]).is_err());
+        assert!(req(&["-m", "4", "5", "2020"]).is_err());
+    }
 
     #[test]
     fn test_parse_month() {
