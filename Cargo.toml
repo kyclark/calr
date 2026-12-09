@@ -2,6 +2,13 @@
 name = "calr"
 version = "0.1.0"
 edition = "2021"
+authors = ["Ken Youens-Clark <kyclark@gmail.com>"]
+description = "Rust version of cal"
+readme = "README.md"
+repository = "https://github.com/kyclark/calr"
+license = "BSD-3-Clause"
+categories = ["command-line-utilities", "date-and-time"]
+keywords = ["cal", "calendar", "date", "month"]
 
 [dependencies]
 ansi_term = "0.12.1"
