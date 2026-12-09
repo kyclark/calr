@@ -1,9 +1,12 @@
-use ansi_term::Style;
 use anyhow::{bail, Result};
 use chrono::{Datelike, Local, NaiveDate};
 use clap::Parser;
 use itertools::izip;
-use std::process::ExitCode;
+use std::{
+    env,
+    io::{self, IsTerminal},
+    process::ExitCode,
+};
 
 #[derive(Debug, Parser)]
 #[command(author, version, about)]
@@ -65,15 +68,22 @@ fn print_calendar(args: Args) -> Result<()> {
     }
     let year = year.unwrap_or(today.year());
 
+    // Like cal, highlight today only on a terminal, so piped or saved
+    // output has no escape codes. NO_COLOR (https://no-color.org) turns
+    // it off.
+    let highlight = (io::stdout().is_terminal()
+        && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()))
+    .then_some(today);
+
     match month {
         Some(month) => {
-            let lines = format_month(year, month, true, today);
+            let lines = format_month(year, month, true, highlight);
             println!("{}", lines.join("\n"));
         }
         None => {
             println!("{year:>32}");
             let months: Vec<_> = (1..=12)
-                .map(|month| format_month(year, month, false, today))
+                .map(|month| format_month(year, month, false, highlight))
                 .collect();
 
             for (i, chunk) in months.chunks(3).enumerate() {
@@ -146,7 +156,7 @@ fn format_month(
     year: i32,
     month: u32,
     print_year: bool,
-    today: NaiveDate,
+    highlight: Option<NaiveDate>,
 ) -> Vec<String> {
     let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
     let mut days: Vec<String> = (1..first.weekday().number_from_sunday())
@@ -154,14 +164,17 @@ fn format_month(
         .collect();
 
     let is_today = |day: u32| {
-        year == today.year() && month == today.month() && day == today.day()
+        highlight.is_some_and(|today| {
+            year == today.year() && month == today.month() && day == today.day()
+        })
     };
 
     let last = last_day_in_month(year, month);
     days.extend((first.day()..=last.day()).map(|num| {
         let fmt = format!("{num:>2}");
         if is_today(num) {
-            Style::new().reverse().paint(fmt).to_string()
+            // Reverse video, then reset
+            format!("\x1b[7m{fmt}\x1b[0m")
         } else {
             fmt
         }
@@ -236,7 +249,6 @@ mod tests {
 
     #[test]
     fn test_format_month() {
-        let today = NaiveDate::from_ymd_opt(0, 1, 1).unwrap();
         let leap_february = vec![
             "   February 2020      ",
             "Su Mo Tu We Th Fr Sa  ",
@@ -247,7 +259,7 @@ mod tests {
             "23 24 25 26 27 28 29  ",
             "                      ",
         ];
-        assert_eq!(format_month(2020, 2, true, today), leap_february);
+        assert_eq!(format_month(2020, 2, true, None), leap_february);
 
         let may = vec![
             "        May           ",
@@ -259,7 +271,7 @@ mod tests {
             "24 25 26 27 28 29 30  ",
             "31                    ",
         ];
-        assert_eq!(format_month(2020, 5, false, today), may);
+        assert_eq!(format_month(2020, 5, false, None), may);
 
         let april_hl = vec![
             "     April 2021       ",
@@ -271,8 +283,12 @@ mod tests {
             "25 26 27 28 29 30     ",
             "                      ",
         ];
-        let today = NaiveDate::from_ymd_opt(2021, 4, 7).unwrap();
+        let today = NaiveDate::from_ymd_opt(2021, 4, 7);
         assert_eq!(format_month(2021, 4, true, today), april_hl);
+
+        // Today in another month is not highlighted.
+        let today = NaiveDate::from_ymd_opt(2021, 5, 7);
+        assert_eq!(format_month(2020, 5, false, today), may);
     }
 
     #[test]

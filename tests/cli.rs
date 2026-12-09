@@ -1,5 +1,6 @@
 use anyhow::Result;
 use assert_cmd::Command;
+use chrono::{Datelike, Local};
 use predicates::prelude::*;
 use pretty_assertions::assert_eq;
 use std::fs;
@@ -184,13 +185,34 @@ fn run(args: &[&str], expected_file: &str) -> Result<()> {
 // --------------------------------------------------
 #[test]
 fn default_one_month() -> Result<()> {
-    let cmd = Command::cargo_bin(PRG)?.assert().success();
-    let out = cmd.get_output();
-    let stdout = String::from_utf8(out.stdout.clone())?;
+    let stdout = run_args(&[])?;
     let lines: Vec<_> = stdout.split('\n').collect();
     assert_eq!(lines.len(), 9);
     assert_eq!(lines[0].len(), 22);
+
+    // The current month, as if given with -m and the year
+    let today = Local::now().date_naive();
+    let month = today.month().to_string();
+    let year = today.year().to_string();
+    assert_eq!(stdout, run_args(&["-m", &month, &year])?);
     Ok(())
+}
+
+// --------------------------------------------------
+// Today is highlighted only on a terminal; the tests' output is a pipe.
+#[test]
+fn no_highlight_when_piped() -> Result<()> {
+    for args in [&[][..], &["-y"][..]] {
+        assert!(!run_args(args)?.contains('\x1b'));
+    }
+    Ok(())
+}
+
+// --------------------------------------------------
+fn run_args(args: &[&str]) -> Result<String> {
+    let output = Command::cargo_bin(PRG)?.args(args).output()?;
+    assert!(output.status.success());
+    Ok(String::from_utf8(output.stdout)?)
 }
 
 // --------------------------------------------------
@@ -220,9 +242,12 @@ fn test_2020() -> Result<()> {
 // --------------------------------------------------
 #[test]
 fn year() -> Result<()> {
-    let cmd = Command::cargo_bin(PRG)?.arg("-y").assert().success();
-    let stdout = String::from_utf8(cmd.get_output().stdout.clone())?;
+    let stdout = run_args(&["-y"])?;
     let lines: Vec<&str> = stdout.split('\n').collect();
     assert_eq!(lines.len(), 37);
+
+    // The current year, as if given
+    let year = Local::now().year().to_string();
+    assert_eq!(stdout, run_args(&[&year])?);
     Ok(())
 }
