@@ -251,3 +251,84 @@ fn year() -> Result<()> {
     assert_eq!(stdout, run_args(&[&year])?);
     Ok(())
 }
+
+// --------------------------------------------------
+// As in cal, two values are the month and the year.
+#[test]
+fn positional_month() -> Result<()> {
+    run(&["4", "2020"], "tests/expected/4-2020.txt")?;
+    run(&["april", "2020"], "tests/expected/4-2020.txt")?;
+    run(&["Feb", "2020"], "tests/expected/2-2020.txt")
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_positional_bad_month() -> Result<()> {
+    Command::cargo_bin(PRG)?
+        .args(["13", "2020"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr("month \"13\" not in the range 1 through 12\n");
+    Command::cargo_bin(PRG)?
+        .args(["ju", "2020"])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr("Invalid month \"ju\"\n");
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_positional_bad_year() -> Result<()> {
+    Command::cargo_bin(PRG)?
+        .args(["4", "0"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "error: invalid value '0' for '[YEAR]': 0 is not in 1..=9999",
+        ));
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_month_twice() -> Result<()> {
+    Command::cargo_bin(PRG)?
+        .args(["-m", "4", "5", "2020"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "the argument '-m <MONTH>' cannot be used with '[MONTH]'",
+        ));
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_y_and_month_year() -> Result<()> {
+    Command::cargo_bin(PRG)?
+        .args(["-y", "4", "2020"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains(
+            "the argument '--year' cannot be used with '[YEAR]'",
+        ));
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_too_many_values() -> Result<()> {
+    Command::cargo_bin(PRG)?
+        .args(["1", "2", "3"])
+        .assert()
+        .failure()
+        .code(2)
+        .stderr(predicate::str::contains("unexpected argument '3' found"));
+    Ok(())
+}

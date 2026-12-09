@@ -13,9 +13,13 @@ and anything `pub` becomes API others can depend on.
 - Today is highlighted (reverse video) only when stdout is a terminal
   and `NO_COLOR` is unset, as `format_month`'s `highlight` argument.
   Piped output must never contain escape codes.
-- Known differences from `cal`, documented in the README: the month is
-  given with `-m`, and all years use the Gregorian calendar (`cal`
-  uses the Julian calendar before September 1752).
+- Positional values follow `cal`: one is the year, two are the month
+  and the year. clap fills positionals from the left, so `resolve()`
+  sorts them out and checks the year with clap's own parser, keeping
+  clap's error messages and exit status 2.
+- Known difference from `cal`, documented in the README and chosen by
+  the user: all years use the Gregorian calendar (`cal` uses the Julian
+  calendar before September 1752).
 
 ## Development
 

@@ -20,10 +20,11 @@ macOS, or Windows from the
 $ calr -h
 Rust version of cal
 
-Usage: calr [OPTIONS] [YEAR]
+Usage: calr [OPTIONS] [MONTH] [YEAR]
 
 Arguments:
-  [YEAR]  Year (1-9999)
+  [MONTH]  Month name or number (1-12), if a year follows
+  [YEAR]   Year (1-9999); a single value is the year
 
 Options:
   -m <MONTH>     Month name or number (1-12)
@@ -38,11 +39,11 @@ With no arguments, `calr` shows the current month, with today highlighted:
 $ calr
 ```
 
-Give a year to show the whole year, and `-m` to show one month.
+Give a year to show the whole year, or a month and a year to show one month, as with `cal`.
 A month may be a number or any unambiguous start of its name, in any case:
 
 ```
-$ calr -m feb 2020
+$ calr feb 2020
    February 2020      
 Su Mo Tu We Th Fr Sa  
                    1  
@@ -53,7 +54,9 @@ Su Mo Tu We Th Fr Sa
                       
 ```
 
-`-m` without a year uses the current year, and `-y` shows the whole current year.
+A single value is always the year, so `calr 4` shows the year 4.
+The month can also be given with `-m`, which without a year uses the current year (`calr -m feb`).
+`-y` shows the whole current year.
 An ambiguous or unknown month is an error:
 
 ```
@@ -66,7 +69,6 @@ Set `NO_COLOR` to turn the highlighting off.
 
 ## Differences from `cal`
 
-* The month is given with `-m` (`calr -m 4 2020`), not as a separate argument (`cal 4 2020`).
 * `calr` uses the Gregorian calendar for all years. `cal` switches to the Julian calendar before September 1752, when Britain and its colonies changed calendars, so earlier dates differ.
 
 ## Author
