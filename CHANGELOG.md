@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- `-M`/`--monday` starts weeks on Monday instead of Sunday, for a month
+  or a whole year. Sunday is still the default.
+
 ## [0.1.1] - 2026-12-09
 
 ### Added
