@@ -29,6 +29,7 @@ Arguments:
 Options:
   -m <MONTH>     Month name or number (1-12)
   -y, --year     Show the whole current year
+  -M, --monday   Start weeks on Monday instead of Sunday
   -h, --help     Print help
   -V, --version  Print version
 ```
@@ -67,9 +68,24 @@ Invalid month "ju"
 Today is highlighted only when the output is a terminal, so output that is piped or saved has no escape codes.
 Set `NO_COLOR` to turn the highlighting off.
 
+Weeks start on Sunday, as in `cal`; `-M` starts them on Monday:
+
+```
+$ calr -M 2 2020
+   February 2020      
+Mo Tu We Th Fr Sa Su  
+                1  2  
+ 3  4  5  6  7  8  9  
+10 11 12 13 14 15 16  
+17 18 19 20 21 22 23  
+24 25 26 27 28 29     
+                      
+```
+
 ## Differences from `cal`
 
 * `calr` uses the Gregorian calendar for all years. `cal` switches to the Julian calendar before September 1752, when Britain and its colonies changed calendars, so earlier dates differ.
+* `-M` starts weeks on Monday. macOS `cal` has no such option; the Linux (util-linux) `cal` calls it `-m`, which in `calr` (and BSD `cal`) is the month.
 
 ## Author
 

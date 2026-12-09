@@ -172,6 +172,17 @@ fn partial_month() -> Result<()> {
 }
 
 // --------------------------------------------------
+#[test]
+fn monday_first() -> Result<()> {
+    run(&["-M", "2", "2020"], "tests/expected/2-2020-monday.txt")?;
+    run(
+        &["--monday", "-m", "feb", "2020"],
+        "tests/expected/2-2020-monday.txt",
+    )?;
+    run(&["2020", "-M"], "tests/expected/2020-monday.txt")
+}
+
+// --------------------------------------------------
 fn run(args: &[&str], expected_file: &str) -> Result<()> {
     let expected = fs::read_to_string(expected_file)?;
     let output = Command::cargo_bin(PRG)?.args(args).output().expect("fail");
