@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.1.1] - 2026-12-09
+
+### Added
+
+- As in `cal`, the month can be given before the year: `calr 4 2020`
+  and `calr april 2020` show April 2020. A single value is still the
+  year, and `-m` still works.
+
 ## [0.1.0] - 2026-12-09
 
 Initial release, from chapter 13 of _Command-Line Rust_, with these
