@@ -1,0 +1,14 @@
+# Changelog
+
+## [0.1.0] - 2026-12-09
+
+Initial release, from chapter 13 of _Command-Line Rust_, with these
+changes:
+
+- Today is highlighted only when the output is a terminal, as in `cal`,
+  and `NO_COLOR` turns it off. Before, piped or saved output contained
+  escape codes.
+- The unmaintained `ansi_term` crate (RUSTSEC-2021-0139) is no longer
+  used.
+- Prebuilt binaries for Linux, macOS (Intel and Apple Silicon), and
+  Windows are attached to each GitHub release.
