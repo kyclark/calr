@@ -343,3 +343,129 @@ fn dies_too_many_values() -> Result<()> {
         .stderr(predicate::str::contains("unexpected argument '3' found"));
     Ok(())
 }
+
+// --------------------------------------------------
+// The expected files come from macOS cal (mk-outs.sh)
+#[test]
+fn three_months() -> Result<()> {
+    run(&["-3", "1", "2020"], "tests/expected/3-1-2020.txt")?;
+    run(&["-3", "6", "2020"], "tests/expected/3-6-2020.txt")?;
+    run(
+        &["--three", "-m", "dec", "2020"],
+        "tests/expected/3-12-2020.txt",
+    )?;
+    // -3 is -B 1 -A 1
+    run(
+        &["-B", "1", "-A", "1", "1", "2020"],
+        "tests/expected/3-1-2020.txt",
+    )
+}
+
+// --------------------------------------------------
+#[test]
+fn months_before_and_after() -> Result<()> {
+    run(&["-A", "3", "6", "2020"], "tests/expected/A3-6-2020.txt")?;
+    run(
+        &["-B", "1", "-A", "1", "2", "2020"],
+        "tests/expected/B1-A1-2-2020.txt",
+    )?;
+    run(
+        &["--after", "12", "1", "2020"],
+        "tests/expected/A12-1-2020.txt",
+    )?;
+    run(&["-A", "4", "10", "2020"], "tests/expected/A4-10-2020.txt")?;
+    // With a year alone, -A counts from January...
+    run(&["-A", "2", "2020"], "tests/expected/A2-2020.txt")?;
+    // ...and -B adds months before the whole year
+    run(&["--before", "2", "2020"], "tests/expected/B2-2020.txt")
+}
+
+// --------------------------------------------------
+#[test]
+fn three_months_default() -> Result<()> {
+    let stdout = run_args(&["-3"])?;
+    let lines: Vec<_> = stdout.split('\n').collect();
+    assert_eq!(lines.len(), 9);
+    assert_eq!(lines[0].len(), 3 * 22);
+    assert_eq!(stdout, run_args(&["-B", "1", "-A", "1"])?);
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn week_numbers() -> Result<()> {
+    run(&["-w", "1", "2021"], "tests/expected/1-2021-weeks.txt")?;
+    // -w starts weeks on Monday with or without -M
+    run(
+        &["-w", "-M", "1", "2021"],
+        "tests/expected/1-2021-weeks.txt",
+    )?;
+    run(
+        &["--week-numbers", "-3", "1", "2021"],
+        "tests/expected/3-1-2021-weeks.txt",
+    )
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_bad_after_before() -> Result<()> {
+    for (args, expected) in [
+        (
+            ["-A", "0"],
+            "error: invalid value '0' for '--after <MONTHS>'",
+        ),
+        (
+            ["-B", "x"],
+            "error: invalid value 'x' for '--before <MONTHS>'",
+        ),
+    ] {
+        Command::cargo_bin(PRG)?
+            .args(args)
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains(expected));
+    }
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_three_with_conflicts() -> Result<()> {
+    for (args, expected) in [
+        (&["-3", "-A", "1"][..], "'--three' cannot be used with"),
+        (&["-3", "-B", "1"][..], "'--three' cannot be used with"),
+        (&["-y", "-3"][..], "'--year' cannot be used with"),
+        (&["-y", "-A", "2"][..], "'--year' cannot be used with"),
+        (
+            &["-3", "2020"][..],
+            "the argument '--three' cannot be used with '[YEAR]' \
+                without a month",
+        ),
+    ] {
+        Command::cargo_bin(PRG)?
+            .args(args)
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains(expected));
+    }
+    Ok(())
+}
+
+// --------------------------------------------------
+#[test]
+fn dies_out_of_range() -> Result<()> {
+    for args in [&["-B", "1", "1", "1"][..], &["-3", "12", "9999"][..]] {
+        Command::cargo_bin(PRG)?
+            .args(args)
+            .assert()
+            .failure()
+            .code(1)
+            .stderr(
+                "cannot show months before January 1 or after December \
+                    9999\n",
+            );
+    }
+    Ok(())
+}
