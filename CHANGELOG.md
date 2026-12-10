@@ -1,5 +1,28 @@
 # Changelog
 
+## [0.3.0] - 2026-12-10
+
+### Added
+
+- `-3`/`--three` shows the previous, current, and next month side by
+  side, across the end of a year (`calr -3 1 2020` starts with December
+  2019), as in `cal -3`.
+- `-A`/`--after` and `-B`/`--before` show any number of months after
+  and before the month, as in macOS `cal`, with the same layout: a
+  range that starts in January, April, July, or October and fills a row
+  has the year above each year's rows.
+- `-w`/`--week-numbers` shows the ISO 8601 week number before each
+  week. ISO weeks start on Monday, so `-w` also starts weeks on Monday.
+
+### Fixed
+
+- In the year view, a year of fewer than 4 digits is now centred as in
+  `cal` (`calr 10` put it 1 column too far right).
+
+### Changed
+
+- The `itertools` dependency is no longer used.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added

@@ -3,7 +3,6 @@ use chrono::{Datelike, Local, NaiveDate};
 use clap::{
     builder::TypedValueParser, error::ErrorKind, CommandFactory, Parser,
 };
-use itertools::izip;
 use std::{
     env,
     ffi::OsStr,
@@ -28,22 +27,57 @@ pub struct Args {
     month: Option<String>,
 
     /// Show the whole current year
-    #[arg(short('y'), long("year"), conflicts_with("month"))]
+    #[arg(
+        short('y'),
+        long("year"),
+        conflicts_with_all(["month", "three", "after", "before"])
+    )]
     show_current_year: bool,
+
+    /// Show the previous, current, and next month
+    #[arg(short('3'), long, conflicts_with_all(["after", "before"]))]
+    three: bool,
+
+    /// Also show this many months after
+    #[arg(
+        short('A'),
+        long,
+        value_name = "MONTHS",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    after: Option<u32>,
+
+    /// Also show this many months before
+    #[arg(
+        short('B'),
+        long,
+        value_name = "MONTHS",
+        value_parser = clap::value_parser!(u32).range(1..)
+    )]
+    before: Option<u32>,
 
     /// Start weeks on Monday instead of Sunday
     #[arg(short = 'M', long)]
     monday: bool,
+
+    /// Show ISO 8601 week numbers; weeks start on Monday
+    #[arg(short = 'w', long)]
+    week_numbers: bool,
 }
 
-/// The month and year to show, from the arguments
+/// What to show, from the arguments
 #[derive(Debug, PartialEq)]
 struct Request {
     /// Not yet checked, so that a bad month is reported like one from -m
     month: Option<String>,
     year: Option<i32>,
     show_current_year: bool,
+    /// Months to show before the month (-B, or 1 for -3)
+    before: Option<u32>,
+    /// Months to show after the month (-A, or 1 for -3)
+    after: Option<u32>,
     monday: bool,
+    week_numbers: bool,
 }
 
 // --------------------------------------------------
@@ -71,6 +105,14 @@ fn resolve(args: Args) -> Result<Request, clap::Error> {
             "the argument '-m <MONTH>' cannot be used with '[MONTH]'",
         ));
     }
+    // As in cal: -3 is about a month, so a year alone is refused
+    if args.three && year.is_some() && month.is_none() && args.month.is_none() {
+        return Err(cmd.clone().error(
+            ErrorKind::ArgumentConflict,
+            "the argument '--three' cannot be used with '[YEAR]' \
+                without a month",
+        ));
+    }
 
     let year_arg = cmd
         .get_arguments()
@@ -86,15 +128,27 @@ fn resolve(args: Args) -> Result<Request, clap::Error> {
         })
         .transpose()?;
 
+    let (before, after) = if args.three {
+        (Some(1), Some(1))
+    } else {
+        (args.before, args.after)
+    };
+
     Ok(Request {
         month: args.month.or(month),
         year,
         show_current_year: args.show_current_year,
-        monday: args.monday,
+        before,
+        after,
+        // ISO weeks start on Monday, so each row is one numbered week
+        monday: args.monday || args.week_numbers,
+        week_numbers: args.week_numbers,
     })
 }
 
 const LINE_WIDTH: usize = 22;
+/// Width of the week number column that -w puts before each month
+const WEEK_WIDTH: usize = 3;
 const MONTH_NAMES: [&str; 12] = [
     "January",
     "February",
@@ -109,6 +163,16 @@ const MONTH_NAMES: [&str; 12] = [
     "November",
     "December",
 ];
+
+/// How each month is drawn
+#[derive(Clone, Copy, Debug, Default)]
+struct Style {
+    /// The day to show in reverse video, if any
+    highlight: Option<NaiveDate>,
+    monday_first: bool,
+    /// Put the ISO week number before each week; needs `monday_first`
+    week_numbers: bool,
+}
 
 // --------------------------------------------------
 /// Runs calr, printing any error, and returns the exit code
@@ -134,17 +198,23 @@ pub fn run(args: Args) -> ExitCode {
 // --------------------------------------------------
 fn print_calendar(args: Request) -> Result<()> {
     let today = Local::now().date_naive();
-    let mut month = args.month.map(parse_month).transpose()?;
-    let mut year = args.year;
+    let month = args.month.map(parse_month).transpose()?;
 
-    if args.show_current_year {
-        month = None;
-        year = Some(today.year());
-    } else if month.is_none() && year.is_none() {
-        month = Some(today.month());
-        year = Some(today.year());
-    }
-    let year = year.unwrap_or(today.year());
+    // The month the range is built around, and how many months follow it
+    // unless -A says. As in cal, a year alone starts in January and shows
+    // the whole year, but -A still sets how many months follow.
+    let (year, month, follow) = match (month, args.year) {
+        _ if args.show_current_year => (today.year(), 1, 11),
+        (Some(month), year) => (year.unwrap_or(today.year()), month, 0),
+        (None, Some(year)) => (year, 1, 11),
+        (None, None) => (today.year(), today.month(), 0),
+    };
+    let months = month_range(
+        year,
+        month,
+        args.before.unwrap_or(0),
+        args.after.unwrap_or(follow),
+    )?;
 
     // Like cal, highlight today only on a terminal, so piped or saved
     // output has no escape codes. NO_COLOR (https://no-color.org) turns
@@ -153,33 +223,85 @@ fn print_calendar(args: Request) -> Result<()> {
         && env::var_os("NO_COLOR").is_none_or(|v| v.is_empty()))
     .then_some(today);
 
-    match month {
-        Some(month) => {
-            let lines = format_month(year, month, true, highlight, args.monday);
-            println!("{}", lines.join("\n"));
-        }
-        None => {
-            println!("{year:>32}");
-            let months: Vec<_> = (1..=12)
-                .map(|month| {
-                    format_month(year, month, false, highlight, args.monday)
-                })
-                .collect();
+    let style = Style {
+        highlight,
+        monday_first: args.monday,
+        week_numbers: args.week_numbers,
+    };
+    println!("{}", format_months(&months, style).join("\n"));
 
-            for (i, chunk) in months.chunks(3).enumerate() {
-                if let [m1, m2, m3] = chunk {
-                    for lines in izip!(m1, m2, m3) {
-                        println!("{}{}{}", lines.0, lines.1, lines.2);
-                    }
-                    if i < 3 {
-                        println!();
-                    }
-                }
-            }
+    Ok(())
+}
+
+// --------------------------------------------------
+/// The months from `before` months before the given one to `after` months
+/// after it, as (year, month). Years outside 1-9999 are refused, as for
+/// a year given on the command line.
+fn month_range(
+    year: i32,
+    month: u32,
+    before: u32,
+    after: u32,
+) -> Result<Vec<(i32, u32)>> {
+    // Months counted from January of year 0
+    let index = i64::from(year) * 12 + i64::from(month) - 1;
+    let first = index - i64::from(before);
+    let last = index + i64::from(after);
+    if first < 12 || last >= 10000 * 12 {
+        bail!("cannot show months before January 1 or after December 9999");
+    }
+
+    // Both fit: years 1-9999 and months 1-12
+    Ok((first..=last)
+        .map(|i| ((i / 12) as i32, (i % 12) as u32 + 1))
+        .collect())
+}
+
+// --------------------------------------------------
+/// Lays out months three to a row, as cal does. A range that starts a
+/// row of the year view (January, April, July, or October) and fills a
+/// row has each year's number above its rows and the month names alone;
+/// otherwise every month is titled with its year.
+fn format_months(months: &[(i32, u32)], style: Style) -> Vec<String> {
+    let year_headers = months.len() >= 3 && months[0].1 % 3 == 1;
+    // cal centres the year in the first 60 columns, rounding left: 2020
+    // ends at column 32, and 10 at column 31. -w moves the middle month
+    // 6 columns to the right, so the year moves with it.
+    let year_line = |year: i32| {
+        let year = year.to_string();
+        let shift = if style.week_numbers {
+            2 * WEEK_WIDTH
+        } else {
+            0
+        };
+        format!("{}{year}", " ".repeat((60 - year.len()) / 2 + shift))
+    };
+
+    let mut lines = vec![];
+    let mut shown_year = None;
+    // With year headers, each row of three is a quarter of one year
+    for (i, row) in months.chunks(3).enumerate() {
+        if i > 0 {
+            lines.push(String::new());
+        }
+        let year = row[0].0;
+        if year_headers && shown_year != Some(year) {
+            lines.push(year_line(year));
+            shown_year = Some(year);
+        }
+
+        let formatted: Vec<_> = row
+            .iter()
+            .map(|&(year, month)| {
+                format_month(year, month, !year_headers, style)
+            })
+            .collect();
+        for n in 0..formatted[0].len() {
+            lines.push(formatted.iter().map(|m| m[n].as_str()).collect());
         }
     }
 
-    Ok(())
+    lines
 }
 
 // --------------------------------------------------
@@ -232,16 +354,18 @@ fn last_day_in_month(year: i32, month: u32) -> NaiveDate {
 }
 
 // --------------------------------------------------
+/// One month as 8 lines of 22 columns (25 with week numbers): the title,
+/// the day names, and up to 6 weeks, padded with blank lines.
 fn format_month(
     year: i32,
     month: u32,
     print_year: bool,
-    highlight: Option<NaiveDate>,
-    monday_first: bool,
+    style: Style,
 ) -> Vec<String> {
+    debug_assert!(!style.week_numbers || style.monday_first);
     let first = NaiveDate::from_ymd_opt(year, month, 1).unwrap();
     // Blank days before the 1st: how far into the week it falls
-    let offset = if monday_first {
+    let offset = if style.monday_first {
         first.weekday().num_days_from_monday()
     } else {
         first.weekday().num_days_from_sunday()
@@ -251,7 +375,7 @@ fn format_month(
         .collect();
 
     let is_today = |day: u32| {
-        highlight.is_some_and(|today| {
+        style.highlight.is_some_and(|today| {
             year == today.year() && month == today.month() && day == today.day()
         })
     };
@@ -267,10 +391,17 @@ fn format_month(
         }
     }));
 
+    // The week number column, blank but for the weeks themselves
+    let margin = if style.week_numbers {
+        " ".repeat(WEEK_WIDTH)
+    } else {
+        String::new()
+    };
+
     let month_name = MONTH_NAMES[month as usize - 1];
     let mut lines = Vec::with_capacity(8);
     lines.push(format!(
-        "{:^20}  ", // two trailing spaces
+        "{margin}{:^20}  ", // two trailing spaces
         if print_year {
             format!("{month_name} {year}")
         } else {
@@ -278,25 +409,33 @@ fn format_month(
         }
     ));
 
-    lines.push(
-        if monday_first {
+    lines.push(format!(
+        "{margin}{}",
+        if style.monday_first {
             "Mo Tu We Th Fr Sa Su  "
         } else {
             "Su Mo Tu We Th Fr Sa  "
-        }
-        .to_string(), // two trailing spaces
-    );
+        } // two trailing spaces
+    ));
 
-    for week in days.chunks(7) {
+    for (i, week) in days.chunks(7).enumerate() {
+        let number = if style.week_numbers {
+            // Any day of the row gives its week: take the first one
+            let day = (i as u32 * 7 + 1).saturating_sub(offset).max(1);
+            let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+            format!("{:>2} ", date.iso_week().week())
+        } else {
+            String::new()
+        };
         lines.push(format!(
-            "{:width$}  ", // two trailing spaces
+            "{number}{:width$}  ", // two trailing spaces
             week.join(" "),
             width = LINE_WIDTH - 2
         ));
     }
 
     while lines.len() < 8 {
-        lines.push(" ".repeat(LINE_WIDTH));
+        lines.push(format!("{margin}{}", " ".repeat(LINE_WIDTH)));
     }
 
     lines
@@ -306,8 +445,8 @@ fn format_month(
 #[cfg(test)]
 mod tests {
     use super::{
-        format_month, last_day_in_month, parse_month, resolve, Args, Request,
-        LINE_WIDTH,
+        format_month, format_months, last_day_in_month, month_range,
+        parse_month, resolve, Args, Request, Style, LINE_WIDTH, WEEK_WIDTH,
     };
     use chrono::Datelike;
     use chrono::NaiveDate;
@@ -318,13 +457,17 @@ mod tests {
         let req = |cli: &[&str]| {
             let mut argv = vec!["calr"];
             argv.extend(cli);
-            resolve(Args::try_parse_from(argv).unwrap())
+            // clap itself refuses some; resolve() the rest
+            Args::try_parse_from(argv).and_then(resolve)
         };
         let ok = |month: Option<&str>, year: Option<i32>, y: bool| Request {
             month: month.map(String::from),
             year,
             show_current_year: y,
+            before: None,
+            after: None,
             monday: false,
+            week_numbers: false,
         };
 
         assert_eq!(req(&[]).unwrap(), ok(None, None, false));
@@ -349,6 +492,196 @@ mod tests {
         assert!(req(&["4", "10000"]).is_err());
         assert!(req(&["-y", "2020"]).is_err());
         assert!(req(&["-m", "4", "5", "2020"]).is_err());
+
+        // -3 is -B 1 -A 1
+        let three = req(&["-3", "6", "2020"]).unwrap();
+        assert_eq!((three.before, three.after), (Some(1), Some(1)));
+        assert_eq!(three.month.as_deref(), Some("6"));
+        let three = req(&["--three", "-m", "6", "2020"]).unwrap();
+        assert_eq!((three.before, three.after), (Some(1), Some(1)));
+        assert!(req(&["-3"]).is_ok());
+        // ...but a year alone with -3 is refused, as in cal
+        assert!(req(&["-3", "2020"]).is_err());
+
+        let range = req(&["-A", "2", "-B", "3", "6", "2020"]).unwrap();
+        assert_eq!((range.before, range.after), (Some(3), Some(2)));
+        let range = req(&["--after", "2", "2020"]).unwrap();
+        assert_eq!((range.before, range.after), (None, Some(2)));
+        assert!(req(&["-A", "0"]).is_err());
+        assert!(req(&["-B", "-1"]).is_err());
+        assert!(req(&["-A", "x"]).is_err());
+
+        // What cal refuses together
+        assert!(req(&["-3", "-A", "1"]).is_err());
+        assert!(req(&["-3", "-B", "1"]).is_err());
+        assert!(req(&["-y", "-3"]).is_err());
+        assert!(req(&["-y", "-A", "1"]).is_err());
+        assert!(req(&["-y", "-B", "1"]).is_err());
+
+        // -w turns on Monday-first weeks
+        let weeks = req(&["-w"]).unwrap();
+        assert!(weeks.week_numbers && weeks.monday);
+        let weeks = req(&["--week-numbers", "-M"]).unwrap();
+        assert!(weeks.week_numbers && weeks.monday);
+        assert!(!req(&["-M"]).unwrap().week_numbers);
+    }
+
+    #[test]
+    fn test_month_range() {
+        assert_eq!(
+            month_range(2020, 1, 1, 1).unwrap(),
+            vec![(2019, 12), (2020, 1), (2020, 2)]
+        );
+        assert_eq!(
+            month_range(2020, 12, 0, 2).unwrap(),
+            vec![(2020, 12), (2021, 1), (2021, 2)]
+        );
+        assert_eq!(month_range(2020, 6, 0, 0).unwrap(), vec![(2020, 6)]);
+        assert_eq!(month_range(2020, 3, 14, 0).unwrap()[0], (2019, 1));
+        assert_eq!(month_range(2020, 1, 0, 11).unwrap().len(), 12);
+
+        // Years 1-9999 only, as for a year argument
+        assert_eq!(month_range(1, 1, 0, 0).unwrap(), vec![(1, 1)]);
+        assert_eq!(month_range(9999, 12, 0, 0).unwrap(), vec![(9999, 12)]);
+        assert!(month_range(1, 1, 1, 0).is_err());
+        assert!(month_range(9999, 12, 0, 1).is_err());
+        assert!(month_range(5000, 6, u32::MAX, u32::MAX).is_err());
+    }
+
+    // The year above the rows, as cal shows it: only for a range that
+    // starts a row of the year view and fills one row.
+    #[test]
+    fn test_format_months_year_headers() {
+        let years = |year, month, before, after| -> Vec<String> {
+            let months = month_range(year, month, before, after).unwrap();
+            format_months(&months, Style::default())
+                .into_iter()
+                // Month lines all end in two spaces; the year's does not
+                .filter(|line| !line.is_empty() && !line.ends_with(' '))
+                .map(|line| line.trim().to_string())
+                .collect()
+        };
+        assert_eq!(years(2020, 1, 0, 1), Vec::<String>::new());
+        assert_eq!(years(2020, 1, 0, 2), ["2020"]);
+        assert_eq!(years(2020, 2, 0, 5), Vec::<String>::new());
+        assert_eq!(years(2020, 1, 1, 1), Vec::<String>::new());
+        assert_eq!(years(2020, 3, 2, 0), ["2020"]);
+        assert_eq!(years(2020, 10, 0, 3), ["2020", "2021"]);
+        assert_eq!(years(2020, 1, 0, 12), ["2020", "2021"]);
+        assert_eq!(years(2020, 4, 0, 11), ["2020", "2021"]);
+        assert_eq!(years(2020, 7, 0, 7), ["2020", "2021"]);
+        assert_eq!(years(2020, 10, 0, 15), ["2020", "2021", "2022"]);
+        assert_eq!(years(2020, 11, 0, 15), Vec::<String>::new());
+
+        // The whole year is the same as before: header, 4 rows of 8 lines
+        let year = format_months(
+            &month_range(2020, 1, 0, 11).unwrap(),
+            Style::default(),
+        );
+        assert_eq!(year.len(), 1 + 4 * 8 + 3);
+        assert_eq!(year[0], format!("{:>32}", 2020));
+
+        // As in cal, the year is centred, not right-aligned
+        let first_line = |year| {
+            format_months(
+                &month_range(year, 1, 0, 11).unwrap(),
+                Style::default(),
+            )[0]
+            .clone()
+        };
+        assert_eq!(first_line(1), format!("{}1", " ".repeat(29)));
+        assert_eq!(first_line(10), format!("{}10", " ".repeat(29)));
+        assert_eq!(first_line(999), format!("{}999", " ".repeat(28)));
+        assert_eq!(first_line(9999), format!("{}9999", " ".repeat(28)));
+
+        // A short last row is only as wide as its months
+        let lines = format_months(
+            &month_range(2020, 6, 0, 3).unwrap(),
+            Style::default(),
+        );
+        assert_eq!(lines.len(), 8 + 1 + 8);
+        assert_eq!(lines[0].len(), 3 * LINE_WIDTH);
+        assert_eq!(lines[9], "   September 2020     ");
+    }
+
+    #[test]
+    fn test_format_month_week_numbers() {
+        // 2021-01-01 is a Friday in week 53 of 2020
+        let january = vec![
+            "       January 2021      ",
+            "   Mo Tu We Th Fr Sa Su  ",
+            "53              1  2  3  ",
+            " 1  4  5  6  7  8  9 10  ",
+            " 2 11 12 13 14 15 16 17  ",
+            " 3 18 19 20 21 22 23 24  ",
+            " 4 25 26 27 28 29 30 31  ",
+            "                         ",
+        ];
+        let weeks = Style {
+            week_numbers: true,
+            ..style(None, true)
+        };
+        assert_eq!(format_month(2021, 1, true, weeks), january);
+
+        // 2024-12-30 is a Monday in week 1 of 2025
+        let december = vec![
+            "         December        ",
+            "   Mo Tu We Th Fr Sa Su  ",
+            "48                    1  ",
+            "49  2  3  4  5  6  7  8  ",
+            "50  9 10 11 12 13 14 15  ",
+            "51 16 17 18 19 20 21 22  ",
+            "52 23 24 25 26 27 28 29  ",
+            " 1 30 31                 ",
+        ];
+        assert_eq!(format_month(2024, 12, false, weeks), december);
+    }
+
+    // Reads each printed week back and checks its number against chrono's
+    // ISO week for every day in it.
+    #[test]
+    fn test_week_numbers_match_chrono() {
+        let weeks = Style {
+            week_numbers: true,
+            ..style(None, true)
+        };
+        for year in [1, 1752, 1900, 2000, 2004, 2020, 2021, 2026, 9999] {
+            for month in 1..=12 {
+                let lines = format_month(year, month, true, weeks);
+                assert_eq!(lines.len(), 8);
+                let mut seen = 0;
+                for line in &lines {
+                    assert_eq!(line.len(), WEEK_WIDTH + LINE_WIDTH);
+                }
+                for line in &lines[2..] {
+                    let number = line[..2].trim();
+                    let days: Vec<u32> = line[WEEK_WIDTH..]
+                        .split_whitespace()
+                        .map(|day| day.parse().unwrap())
+                        .collect();
+                    assert_eq!(number.is_empty(), days.is_empty());
+                    for day in days {
+                        let date =
+                            NaiveDate::from_ymd_opt(year, month, day).unwrap();
+                        assert_eq!(
+                            number,
+                            date.iso_week().week().to_string(),
+                            "{date}"
+                        );
+                        seen += 1;
+                    }
+                }
+                assert_eq!(seen, last_day_in_month(year, month).day());
+            }
+        }
+    }
+
+    fn style(highlight: Option<NaiveDate>, monday_first: bool) -> Style {
+        Style {
+            highlight,
+            monday_first,
+            week_numbers: false,
+        }
     }
 
     #[test]
@@ -396,7 +729,10 @@ mod tests {
             "23 24 25 26 27 28 29  ",
             "                      ",
         ];
-        assert_eq!(format_month(2020, 2, true, None, false), leap_february);
+        assert_eq!(
+            format_month(2020, 2, true, style(None, false)),
+            leap_february
+        );
 
         let may = vec![
             "        May           ",
@@ -408,7 +744,7 @@ mod tests {
             "24 25 26 27 28 29 30  ",
             "31                    ",
         ];
-        assert_eq!(format_month(2020, 5, false, None, false), may);
+        assert_eq!(format_month(2020, 5, false, style(None, false)), may);
 
         let april_hl = vec![
             "     April 2021       ",
@@ -421,11 +757,11 @@ mod tests {
             "                      ",
         ];
         let today = NaiveDate::from_ymd_opt(2021, 4, 7);
-        assert_eq!(format_month(2021, 4, true, today, false), april_hl);
+        assert_eq!(format_month(2021, 4, true, style(today, false)), april_hl);
 
         // Today in another month is not highlighted.
         let today = NaiveDate::from_ymd_opt(2021, 5, 7);
-        assert_eq!(format_month(2020, 5, false, today, false), may);
+        assert_eq!(format_month(2020, 5, false, style(today, false)), may);
     }
 
     #[test]
@@ -441,7 +777,7 @@ mod tests {
             "24 25 26 27 28 29     ",
             "                      ",
         ];
-        assert_eq!(format_month(2020, 2, true, None, true), february);
+        assert_eq!(format_month(2020, 2, true, style(None, true)), february);
 
         // Mar 2020 starts on a Sunday: 6 blanks and a sixth week
         let march = vec![
@@ -454,7 +790,7 @@ mod tests {
             "23 24 25 26 27 28 29  ",
             "30 31                 ",
         ];
-        assert_eq!(format_month(2020, 3, true, None, true), march);
+        assert_eq!(format_month(2020, 3, true, style(None, true)), march);
 
         // Jun 2020 starts on a Monday: no blanks
         let june = vec![
@@ -467,7 +803,7 @@ mod tests {
             "29 30                 ",
             "                      ",
         ];
-        assert_eq!(format_month(2020, 6, true, None, true), june);
+        assert_eq!(format_month(2020, 6, true, style(None, true)), june);
     }
 
     // Reads each printed month back and checks that every day is in the
@@ -477,8 +813,12 @@ mod tests {
         for monday_first in [false, true] {
             for year in [1, 1752, 1900, 2000, 2020, 2024, 2026, 9999] {
                 for month in 1..=12 {
-                    let lines =
-                        format_month(year, month, true, None, monday_first);
+                    let lines = format_month(
+                        year,
+                        month,
+                        true,
+                        style(None, monday_first),
+                    );
                     assert_eq!(lines.len(), 8);
                     let mut seen = 0;
                     for line in &lines[2..] {
